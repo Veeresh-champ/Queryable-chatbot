@@ -13,9 +13,6 @@ __pycache__/
 
 # Data: only the sample CSVs used by the import scripts are committed
 data/*
-!data/span_companies.csv
-!data/ibm_hr/
-!data/kaggle_ecommerce/
 evaluation_results.json
 served.css
 

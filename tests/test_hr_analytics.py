@@ -12,6 +12,8 @@ CSV = Path(__file__).resolve().parent.parent / "data" / "ibm_hr" / "WA_Fn-UseC_-
 def ibm_hr(mongo):
     """The real Kaggle CSV loaded into the test database, removed afterwards."""
 
+    if not CSV.exists():
+        pytest.skip("Built-in IBM HR CSV was removed from the repository")
     from backend import analytics, hr_analytics
     from backend.schema_discovery import clear_schema_cache
 

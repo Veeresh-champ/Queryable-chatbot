@@ -316,17 +316,10 @@ Intent-Bot/
 | Frontend shows network errors | Make sure the backend is running on `127.0.0.1:8000` |
 | Port 27017 already in use (Docker) | Set `MONGO_PORT=27018` in `.env` |
 
-## Production setup (invite-only accounts, fresh data)
+## Production setup (fresh data)
 
-Production uses the Better Auth service in `auth-service/` (invite links, roles admin / manager /
-analyst, optional Google or Microsoft sign-in) and new, empty databases. Start here:
+Accounts use the built-in username/password login: create them in the Admin console or with
+`python -m scripts.create_user`. Roles: admin, manager (read-only admin console) and analyst.
 
 * `docs/FRESH_DEPLOYMENT_AND_DATA_RESET.md` – step by step, plus `scripts/init_production.py` and `scripts/reset_app_data.py`
-* `docs/BETTER_AUTH_DESIGN.md`, `docs/USER_ROLES_AND_PERMISSIONS.md`, `docs/SECURITY_REVIEW.md`
-* `docs/PRODUCTION_DEPLOYMENT_CHECKLIST.md`, `docs/TESTING_REPORT.md`
-
-Try the whole flow locally (MongoDB on localhost; uses two throwaway databases and drops them afterwards):
-
-```bash
-python -m scripts.e2e_better_auth --admin-email you@company.com
-```
+* `docs/USER_ROLES_AND_PERMISSIONS.md`, `docs/SECURITY_REVIEW.md`

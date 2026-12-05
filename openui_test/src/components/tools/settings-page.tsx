@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import {
   BarChart3,
   Check,
@@ -19,9 +19,8 @@ import {
   UserRound,
 } from "lucide-react";
 
-import { SecurityTab } from "@/components/tools/security-settings";
 import { LoadState, ToolPage, useApi } from "@/components/tools/shared";
-import { authFetch, errorMessage, fetchAuthConfig, logout, type SessionUser } from "@/lib/api";
+import { authFetch, errorMessage, logout, type SessionUser } from "@/lib/api";
 import { formatValue } from "@/lib/geo";
 
 type Plan = {
@@ -60,7 +59,6 @@ type ThemeChoice = "light" | "dark" | "system";
 const TABS = [
   { id: "general", label: "General", icon: <Settings2 size={15} /> },
   { id: "account", label: "Account", icon: <UserRound size={15} /> },
-  { id: "security", label: "Security", icon: <ShieldCheck size={15} /> },
   { id: "billing", label: "Plan & billing", icon: <CreditCard size={15} /> },
   { id: "keys", label: "API keys", icon: <KeyRound size={15} /> },
   { id: "usage", label: "Usage", icon: <BarChart3 size={15} /> },
@@ -180,10 +178,8 @@ function AccountTab({ data, onRenamed }: { data: Overview; onRenamed: (name: str
 
   const changePassword = async (event: FormEvent) => {
     event.preventDefault();
-    // Better Auth accounts (email sign-in) need 10+ characters; the built-in login 8+.
-    const minimum = data?.profile.username.includes("@") ? 10 : 8;
-    if (next.length < minimum) {
-      setPwState({ error: `Use at least ${minimum} characters for the new password.`, ok: "" });
+    if (next.length < 8) {
+      setPwState({ error: "Use at least 8 characters for the new password.", ok: "" });
       return;
     }
     setBusy("password");
@@ -203,12 +199,7 @@ function AccountTab({ data, onRenamed }: { data: Overview; onRenamed: (name: str
     setBusy("sessions");
     try {
       const body = await send("/api/account/sessions/revoke", "POST");
-      setSessionsState({
-        error: "",
-        ok: body.revoked == null
-          ? "Signed out of your other devices."
-          : `Signed out of ${body.revoked} other session${body.revoked === 1 ? "" : "s"}.`,
-      });
+      setSessionsState({ error: "", ok: `Signed out of ${body.revoked} other session${body.revoked === 1 ? "" : "s"}.` });
     } catch (err) {
       setSessionsState({ error: (err as Error).message, ok: "" });
     } finally {
@@ -224,8 +215,7 @@ function AccountTab({ data, onRenamed }: { data: Overview; onRenamed: (name: str
           <div>
             <strong>{data.profile.display_name}</strong>
             <span>
-              {data.profile.username.includes("@") ? data.profile.username : `@${data.profile.username}`} ·{" "}
-              {data.profile.role === "admin" ? "Administrator" : data.profile.role === "manager" ? "Manager" : "Analyst"} · member since{" "}
+              @{data.profile.username} · {data.profile.role === "admin" ? "Administrator" : data.profile.role === "manager" ? "Manager" : "Analyst"} · member since{" "}
               {dateText(data.profile.created_at)}
             </span>
           </div>
@@ -586,19 +576,12 @@ export function SettingsPage({
 }) {
   const [tab, setTab] = useState<TabId>("general");
   const { data, error, loading, reload } = useApi<Overview>("/api/account/overview");
-  // MFA and passkeys exist only with Better Auth accounts.
-  const [hasSecurity, setHasSecurity] = useState(false);
-  useEffect(() => {
-    let live = true;
-    fetchAuthConfig().then((config) => { if (live) setHasSecurity(config.provider === "better_auth"); }).catch(() => {});
-    return () => { live = false; };
-  }, []);
 
   return (
-    <ToolPage icon={<Settings2 size={13} />} eyebrow="Settings" title="Settings" description="Your preferences, account, security, plan and API access.">
+    <ToolPage icon={<Settings2 size={13} />} eyebrow="Settings" title="Settings" description="Your preferences, account, plan and API access.">
       <div className="qc-settings">
         <nav className="qc-settings__tabs" aria-label="Settings sections" role="tablist">
-          {TABS.filter((item) => item.id !== "security" || hasSecurity).map((item) => (
+          {TABS.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -615,8 +598,6 @@ export function SettingsPage({
         <div className="qc-settings__panel" role="tabpanel">
           {tab === "general" ? (
             <GeneralTab theme={theme} onTheme={onTheme} models={models} model={model} onModel={onModel} />
-          ) : tab === "security" ? (
-            <SecurityTab />
           ) : (
             <>
               <LoadState loading={loading && !data} error={error} onRetry={reload} />

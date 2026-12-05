@@ -1,23 +1,17 @@
 # Security review
 
 Scope: authentication, authorization, data isolation, injection, secrets, MCP/A2A, deployment config.
-Every fix below has an automated test (see TESTING_REPORT.md).
+Every fix below has an automated test.
 
 ## Authentication
 
 | Control | Implementation |
 |---|---|
-| No public sign-up | Better Auth `disableSignUp`; `/api/auth/sign-up/*` → 404; SSO `disableSignUp`; backend local signup/login → 404 in Better Auth mode |
-| Password policy | 10–128 characters (Better Auth hashing, scrypt) |
-| Brute force | per-IP rate limit (5 / 60 s, stored in MongoDB) + per-account lockout (10 failures → 15 min) |
-| Sessions | httpOnly, SameSite=Lax, `__Secure-` prefix + Secure on HTTPS; 8 h absolute; revoked on password reset, ban, admin revoke |
-| Invite / reset links | 256-bit random, SHA-256 at rest, single use (atomic), 72 h / 24 h, in URL fragment |
-| Service-to-service | `AUTH_INTERNAL_SECRET` (32+ chars), constant-time compare; `/internal/*` never proxied to browsers (frontend only rewrites `/api/auth/*`) |
-| Open redirect | Better Auth `trustedOrigins` = frontend only; test `foreign callback URL is refused` |
-| CSRF | auth service checks Origin on onboarding POSTs; backend checks Origin on state-changing requests, now including `/ask` and `/a2a` |
-| SSO account takeover | linking only to an existing account with the same verified email; Microsoft trusted only with a specific tenant |
-| Auth service down | backend returns 503, never treats the user as signed in |
-| MFA | optional TOTP + encrypted single-use backup codes; passkeys (WebAuthn, user verification required, bound to the site); admin reset audited |
+| Sign-up | off by default (`ALLOW_SIGNUP=false`); accounts are created by an admin (Admin console or `scripts/create_user.py`) |
+| Passwords | PBKDF2-HMAC-SHA256, 310,000 iterations, per-user salt |
+| Brute force | per-IP and per-account login limits with temporary lockout (`LOGIN_MAX_ATTEMPTS*`, `LOGIN_LOCKOUT_SECONDS`) |
+| Sessions | httpOnly, SameSite=Lax, Secure when `COOKIE_SECURE=true`; absolute and idle timeouts; revoked on password reset, disable and admin revoke |
+| CSRF | backend checks Origin on state-changing requests, including `/ask` and `/a2a` |
 | Concurrent users | per-request dataset scope in a context variable (copied into worker threads); caches keyed by scope; lab cache made atomic (a race could pair one user's scope with another's result) |
 
 ## Authorization and isolation (fixed in this work)
@@ -47,17 +41,12 @@ Every fix below has an automated test (see TESTING_REPORT.md).
 ## Secrets and configuration
 
 * No secrets in source; `.env*` ignored except examples; examples contain empty values.
-* `APP_ENV=production` refuses to start with local auth, sign-up on, a dev/test database name, sample
-  seeding, or a short internal secret.
+* `APP_ENV=production` refuses to start with sign-up on, a dev/test database name or sample seeding.
 * MCP HTTP requires a 32+ char bearer token.
-* `npm audit` for `auth-service`: 0 vulnerabilities.
 
 ## Residual risks / recommendations
 
-* Invite and reset links are shared manually; whoever holds the link before it is used can claim it.
-  Share over a private channel; links are short-lived and revocable.
-* Session changes take up to 10 s to reach the backend (cache).
+* Admins set initial passwords; share them over a private channel and ask people to change them in Settings.
 * Use a MongoDB user with only the `read` role for `MONGODB_READONLY_URI` in production.
-* Put the auth service and backend behind HTTPS only; do not expose `/internal/*` publicly
-  (Render private networking or an allowlist is recommended).
+* Serve the backend over HTTPS only.
 * Penetration testing by a third party has not been performed.

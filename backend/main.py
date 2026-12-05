@@ -57,7 +57,6 @@ app.mount(
 )
 
 app.include_router(auth.router)
-app.include_router(auth.session_router)
 app.include_router(threads.router)
 app.include_router(account.router)
 app.include_router(feedback.router)

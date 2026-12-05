@@ -14,38 +14,27 @@ never touched, deleted or migrated.
 | Starter questions | generated from the datasets the user can read; with an empty library there are none |
 | Hard-coded dataset wording in the UI and agents (SPAN, India, payroll …) | replaced with generic text; classic dashboards appear only when such a dataset exists |
 | Browser leftovers | sign-out clears the app's `localStorage` keys (`qc-*`, `queryable-*`), except the theme |
-| Old accounts | auth lives in a new database (`intentbot_prod_auth`); the first account is created from an invite link |
+| Old accounts | the new database has no users; the first admin is created with `scripts/create_user.py` |
 
 Safety net: with `APP_ENV=production` the backend **refuses to start** when `MONGODB_DB` is a
-development/test name, `SEED_SAMPLE_PROJECTS` is on, `ALLOW_SIGNUP` is on, or the auth provider is not
-Better Auth (`backend/config.py` `production_problems`).
+development/test name, `SEED_SAMPLE_PROJECTS` is on or `ALLOW_SIGNUP` is on
+(`backend/config.py` `production_problems`).
 
 ## Steps (any MongoDB, e.g. a new Atlas cluster or database)
 
-1. **Choose names.** App: `intentbot_prod_app`. Auth: `intentbot_prod_auth`. They must differ.
-2. **Create secrets** (do not commit them):
-   ```bash
-   openssl rand -base64 32   # BETTER_AUTH_SECRET (auth service only)
-   openssl rand -base64 32   # AUTH_INTERNAL_SECRET (auth service AND backend, same value)
-   ```
-3. **Initialise the app database** (only creates indexes; safe to re-run; refuses dev/test names):
+1. **Choose a name** for the app database, e.g. `intentbot_prod_app`.
+2. **Initialise the app database** (only creates indexes; safe to re-run; refuses dev/test names):
    ```bash
    MONGODB_URI=<uri> MONGODB_DB=intentbot_prod_app python -m scripts.init_production
    MONGODB_URI=<uri> MONGODB_DB=intentbot_prod_app python -m scripts.init_production --check
    ```
    `--check` prints the collection counts, which should all be 0.
-4. **Start the auth service** with `MONGODB_AUTH_DB=intentbot_prod_auth`, `MONGODB_APP_DB=intentbot_prod_app`,
-   `FRONTEND_URL`, both secrets. It creates its indexes on start.
-5. **Start the backend** with `APP_ENV=production`, `MONGODB_DB=intentbot_prod_app`,
-   `AUTH_PROVIDER=better_auth`, `AUTH_SERVICE_URL`, `AUTH_INTERNAL_SECRET`, `COOKIE_SECURE=true`,
-   `OPENROUTER_API_KEY`, `FRONTEND_URL`.
-6. **Build the frontend** with `BACKEND_URL` and `AUTH_URL`.
-7. **First admin:** on the auth service host
-   `node scripts/invite-admin.js --name "Full Name"`, open the printed link, enter your email and a password.
-8. **Verify:** dataset library empty, no conversations, no projects, Admin console → Users shows one admin.
-
-`render.yaml` and `docker-compose.yml` already contain this layout. `scripts/e2e_better_auth.py`
-performs steps 3–8 automatically against two throwaway databases and checks every item above.
+3. **Start the backend** with `APP_ENV=production`, `MONGODB_DB=intentbot_prod_app`, `COOKIE_SECURE=true`,
+   `ALLOW_SIGNUP=false`, `OPENROUTER_API_KEY`, `FRONTEND_URL`.
+4. **Build the frontend** with `BACKEND_URL`.
+5. **First admin:**
+   `MONGODB_URI=<uri> MONGODB_DB=intentbot_prod_app python -m scripts.create_user <username> --role admin`.
+6. **Verify:** dataset library empty, no conversations, no projects, Admin console → Users shows one admin.
 
 ## Resetting application data later
 
@@ -67,5 +56,5 @@ This is irreversible: take an Atlas snapshot or `mongodump` first.
 
 ## Local development keeps working
 
-Nothing above changes the development setup: `AUTH_PROVIDER=local` (default), `MONGODB_DB=queryable_chatbot`,
+Nothing above changes the development setup: `MONGODB_DB=queryable_chatbot`,
 the sample-data import scripts, and `scripts/create_user.py` behave as before.

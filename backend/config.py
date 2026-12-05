@@ -105,18 +105,7 @@ class Settings:
     jev_timeout_seconds: float = _float("JEV_TIMEOUT_SECONDS", 8)
     jev_min_confidence: float = _float("JEV_MIN_CONFIDENCE", 0.6)
 
-    # Authentication provider:
-    #   better_auth - production. Sign-in, sessions and accounts are handled by
-    #                 the Better Auth service (auth-service/); this backend asks
-    #                 it who the session cookie belongs to.
-    #   local       - the original built-in username/password login (development
-    #                 and the automated tests).
-    auth_provider: str = os.getenv("AUTH_PROVIDER", "local").strip().lower()
-    auth_service_url: str = os.getenv("AUTH_SERVICE_URL", "http://127.0.0.1:4000").rstrip("/")
-    auth_internal_secret: str = os.getenv("AUTH_INTERNAL_SECRET", "")
-    # How long a verified Better Auth session is trusted before asking again.
-    auth_session_cache_seconds: int = _int("AUTH_SESSION_CACHE_SECONDS", 10)
-
+    # Authentication (built-in username/password login)
     # Environment: "production" turns on the fresh-deployment safety checks.
     app_env: str = os.getenv("APP_ENV", "development").strip().lower()
     # Create the demo projects for the bundled sample datasets at startup.
@@ -219,10 +208,6 @@ def production_problems(config=None):
     if config.app_env != "production":
         return []
     problems = []
-    if config.auth_provider != "better_auth":
-        problems.append("AUTH_PROVIDER must be better_auth (invite-only accounts).")
-    elif len(config.auth_internal_secret) < 32:
-        problems.append("AUTH_INTERNAL_SECRET must be set to 32+ random characters.")
     if config.allow_signup:
         problems.append("ALLOW_SIGNUP must be false.")
     if config.mongodb_db in NON_PRODUCTION_DATABASES:

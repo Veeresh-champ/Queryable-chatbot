@@ -96,3 +96,26 @@ def test_password_reset(admin_client, user):
     assert response.status_code == 200
     login = admin_client.post("/api/auth/login", json={"username": "tester", "password": "brand-new-password"})
     assert login.status_code == 200
+
+
+def test_managers_read_the_admin_console_but_change_nothing(app_client, user):
+    users.delete_many({"username": "mgr"})
+    create_user("mgr", "manager-password-1", "Ms Manager", role="manager")
+    try:
+        assert app_client.post("/api/auth/login", json={"username": "mgr", "password": "manager-password-1"}).status_code == 200
+        for url in ("/api/admin/overview", "/api/admin/users", "/api/admin/audit"):
+            assert app_client.get(url).status_code == 200, url
+        assert app_client.get("/api/admin/users").json()["can_manage"] is False
+        assert app_client.post("/api/admin/users", json={"username": "newbie", "password": "longenough1"}).status_code == 403
+        assert app_client.patch("/api/admin/users/tester", json={"role": "admin"}).status_code == 403
+        assert app_client.post("/api/admin/users/tester/sessions/revoke").status_code == 403
+    finally:
+        users.delete_many({"username": "mgr"})
+        sessions.delete_many({"username": "mgr"})
+
+
+def test_admin_can_make_someone_a_manager(admin_client):
+    assert admin_client.get("/api/admin/users").json()["can_manage"] is True
+    response = admin_client.patch("/api/admin/users/tester", json={"role": "manager"})
+    assert response.status_code == 200 and response.json()["role"] == "manager"
+    users.update_one({"username": "tester"}, {"$set": {"role": "analyst"}})

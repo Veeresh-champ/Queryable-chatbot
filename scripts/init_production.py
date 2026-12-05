@@ -10,8 +10,8 @@ What it does:
     is harmless;
   * prints what the database holds, so you can confirm it is fresh.
 
-Accounts are created afterwards with the auth service:
-    cd auth-service && node scripts/invite-admin.js --name "Full Name"
+Accounts are created afterwards with the built-in login:
+    python -m scripts.create_user
 """
 
 import argparse

@@ -174,13 +174,9 @@ The free Render service sleeps after ~15 minutes idle; the first request afterwa
 
 ---
 
-## Sample datasets
+## Datasets
 
-| Collection | Rows | Source |
-|---|---:|---|
-| `span_companies` | 500 | Synthetic company / HR-tech spend data (`data/span_companies.csv`) |
-| `ibm_hr_employees` | 1,470 | [IBM HR Analytics Attrition (Kaggle)](https://www.kaggle.com/datasets/pavansubhasht/ibm-hr-analytics-attrition-dataset) |
-| `customers`, `orders`, `order_items`, `products`, `sales_cleaned` | 50–2,000 each | Kaggle e-commerce sample (`data/kaggle_ecommerce/`) |
+The repository ships with no built-in datasets. Upload your own Excel or CSV files in the Data catalog; each upload becomes a queryable collection.
 
 **Using your own data:** load any collection into the same database and the chatbot discovers its schema automatically. To restrict what it may query, set `QUERYABLE_COLLECTIONS=coll_a,coll_b` in `.env`.
 
@@ -296,7 +292,6 @@ Intent-Bot/
 ├── mcp_server/              MCP server exposing the data tools to other agents
 ├── scripts/                 data importers, create_user, benchmarks
 ├── tests/                   pytest suite
-├── data/                    sample CSV datasets
 ├── docs/architecture.md
 ├── Dockerfile, docker-compose.yml
 ├── requirements.txt, requirements-dev.txt

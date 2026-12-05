@@ -51,20 +51,9 @@ TAG_PATTERN = re.compile(r"^[\w &/+.-]{1,32}$")
 MAX_TAGS = 12
 CATEGORIES = ["Market intelligence", "Sales & revenue", "People & HR", "Finance", "Operations", "Other"]
 
-# Created once, the first time the app starts with no projects, so the
-# existing sample data shows up organised instead of as one flat list.
-DEFAULT_PROJECTS = [
-    {"_id": "span-hr-tech", "name": "SPAN HR-tech market", "category": "Market intelligence",
-     "description": "500 companies with their HR technology, deployment model and annual HR-tech spend.",
-     "tags": ["hr-tech", "companies", "spend"], "datasets": ["span_companies"]},
-    {"_id": "ecommerce-sales", "name": "E-commerce sales", "category": "Sales & revenue",
-     "description": "Kaggle e-commerce sample: customers, orders, order items, products and monthly sales.",
-     "tags": ["sales", "orders", "customers"],
-     "datasets": ["customers", "orders", "order_items", "products", "sales_cleaned"]},
-    {"_id": "people-analytics", "name": "People analytics", "category": "People & HR",
-     "description": "IBM HR attrition dataset (1,470 employees) and the small employees sample.",
-     "tags": ["hr", "attrition"], "datasets": ["ibm_hr_employees", "employees"]},
-]
+# Built-in sample projects were removed: the app starts with no data cards.
+# Create projects from your own uploads (Data catalog / Admin -> Projects).
+DEFAULT_PROJECTS = []
 
 
 def _bad(code, message, status=400):

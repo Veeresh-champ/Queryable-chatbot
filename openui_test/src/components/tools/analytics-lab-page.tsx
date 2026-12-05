@@ -48,7 +48,6 @@ import {
   type WaffleRow,
 } from "@/components/lab/project";
 import { CountUp, series, useReveal, type Kpi } from "@/components/lab/shared";
-import { ClassicLabPage } from "@/components/tools/classic-lab-page";
 import { AskButton, LoadState, ToolPage, useApi } from "@/components/tools/shared";
 import { useUsableProject } from "@/lib/project";
 import { useLocalStorage } from "@/lib/use-browser";
@@ -181,13 +180,11 @@ export function AnalyticsLabPage() {
         icon={<Orbit size={13} />}
         eyebrow="Analytics lab"
         title={chosen ? chosen.name : "Analytics lab"}
-        description="New project views and the classic SPAN / IBM HR views, computed live from MongoDB. Hover any slice, petal, star or dot for the numbers behind it; missing values are shown as unknown, never filled in."
+        description="Animated views of your projects, computed live from MongoDB. Hover any slice, petal, star or dot for the numbers behind it; missing values are shown as unknown, never filled in."
         actions={switcher}
       >
-        {!chosen && <p className="qc-muted">No active project is available to you.</p>}
+        {!chosen && <p className="qc-muted">No project with data is available to you yet. Upload a dataset to see its views here.</p>}
         {chosen && <ProjectLab key={chosen.id} projectId={chosen.id} name={chosen.name} />}
-        {/* The original SPAN / IBM HR views, always shown below the project views. */}
-        <ClassicLabPage embedded />
       </ToolPage>
     </div>
   );

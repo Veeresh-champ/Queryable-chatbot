@@ -105,11 +105,11 @@ export function DatasetUpload({
   /** Project the dataset goes into ("" = unassigned). */
   project?: string;
   projects?: { id: string; name: string }[];
-  /** Who sees the new dataset. Defaults: the admin catalog shares, everyone else keeps it private. */
+  /** Who sees the new dataset. Always private unless the uploader chooses to share: every person starts with an empty workspace. */
   defaultVisibility?: "private" | "everyone";
 }) {
   const [project, setProject] = useState(initialProject);
-  const [visibility, setVisibility] = useState<"private" | "everyone">(defaultVisibility ?? (projects.length ? "everyone" : "private"));
+  const [visibility, setVisibility] = useState<"private" | "everyone">(defaultVisibility ?? "private");
   const [tags, setTags] = useState("");
   const [file, setFile] = useState<File | null>(initialFile ?? null);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -120,6 +120,8 @@ export function DatasetUpload({
   const [mode, setMode] = useState<"create" | "replace" | "append">("create");
   const [busy, setBusy] = useState<"" | "preview" | "upload">("");
   const [error, setError] = useState("");
+  // Set when the server says this exact file is already loaded (409 duplicate_import).
+  const [duplicate, setDuplicate] = useState<{ temporary: boolean } | null>(null);
   const [done, setDone] = useState<UploadResult | null>(null);
   const [dragging, setDragging] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -161,15 +163,23 @@ export function DatasetUpload({
   };
 
   /** temporary = "Use without saving": queryable now, deleted automatically after 24 hours. */
-  const upload = async (temporary: boolean) => {
+  const upload = async (temporary: boolean, allowDuplicate = false) => {
     if (!file) return;
     setBusy("upload");
     setError("");
+    setDuplicate(null);
     try {
       const response = await authFetch("/api/catalog/upload", {
         method: "POST",
-        body: form(file, { name, label, description, sheet, mode, project, tags, visibility: project ? undefined : visibility, temporary: temporary ? "true" : undefined }),
+        body: form(file, {
+          name, label, description, sheet, mode, project, tags, visibility: project ? undefined : visibility,
+          temporary: temporary ? "true" : undefined, allow_duplicate: allowDuplicate ? "true" : undefined,
+        }),
       });
+      if (response.status === 409) {
+        const body = await response.clone().json().catch(() => null);
+        if (body?.detail?.code === "duplicate_import") setDuplicate({ temporary });
+      }
       if (!response.ok) throw new Error(await errorMessage(response, "The import failed."));
       const result = (await response.json()) as UploadResult;
       setDone(result);
@@ -266,6 +276,15 @@ export function DatasetUpload({
       {error && (
         <p className="qc-upload__error" role="alert">
           {error}
+          {duplicate && (
+            <>
+              {" "}
+              <button type="button" className="qc-ghost-button" disabled={busy !== ""}
+                      onClick={() => void upload(duplicate.temporary, true)}>
+                Import anyway
+              </button>
+            </>
+          )}
         </p>
       )}
 
@@ -341,7 +360,7 @@ export function DatasetUpload({
             )}
             <label className="qc-upload__field">
               Tags <span className="qc-muted">(comma separated)</span>
-              <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="e.g. insurance, vaf" maxLength={200} />
+              <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="e.g. finance, 2024, customers" maxLength={200} />
             </label>
             <label className="qc-upload__field qc-upload__field--wide">
               Description <span className="qc-muted">(helps the chatbot and other admins)</span>

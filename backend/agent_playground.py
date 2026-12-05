@@ -1,6 +1,6 @@
 """Live playground for the Agent connections page.
 
-Lets an admin *run* each channel from the browser and watch every step:
+Lets anyone *run* each channel from the browser and watch every step:
 
     GET  /api/agent/playground/status    -> is each channel ready? (signals for the page)
     POST /api/agent/playground/mcp       -> one real MCP session: initialize, tools/list, tools/call
@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from backend import personal_agent
 from backend.a2a import agent_card
-from backend.admin import require_admin
+from backend.admin import require_member
 from backend.config import settings
 from backend.db import ping
 
@@ -74,7 +74,7 @@ def _signal(signals, step, detail, ok=True, started=None):
 
 
 @router.get("/status")
-async def status(request: Request, admin=Depends(require_admin)):
+async def status(request: Request, user=Depends(require_member)):
     channels = {}
     db_ok = ping()
     llm_ok = bool(settings.openrouter_api_key)
@@ -106,7 +106,7 @@ class McpCall(BaseModel):
 
 
 @router.post("/mcp")
-async def run_mcp(payload: McpCall, request: Request, admin=Depends(require_admin)):
+async def run_mcp(payload: McpCall, request: Request, user=Depends(require_member)):
     if payload.tool not in TOOLS:
         raise HTTPException(status_code=400, detail={"code": "bad_request",
                                                      "message": f"Unknown tool. Use one of: {', '.join(sorted(TOOLS))}."})
@@ -122,14 +122,32 @@ async def run_mcp(payload: McpCall, request: Request, admin=Depends(require_admi
             result = await session.call_tool(payload.tool, payload.arguments)
             text = "\n".join(getattr(c, "text", "") for c in result.content)
             parsed = personal_agent.parse_json(text)
+            ui_resources = _ui_resources(result)
             failed = bool(result.isError) or (isinstance(parsed, dict) and parsed.get("status") == "error")
             _signal(signals, f"tools/call {payload.tool}",
                     personal_agent._summary(payload.tool, parsed) if not result.isError else text[:300],
                     not failed, t2)
     except Exception as error:  # noqa: BLE001 - reported as a red signal, never a 500
         _signal(signals, "error", _describe(error), False)
-        return {"ok": False, "signals": signals, "result": None}
-    return {"ok": not failed, "signals": signals, "result": parsed}
+        return {"ok": False, "signals": signals, "result": None, "ui_resources": []}
+    if ui_resources:
+        _signal(signals, "ui resource", f"{len(ui_resources)} interactive view(s) returned (MCP UI).", True)
+    return {"ok": not failed, "signals": signals, "result": parsed, "ui_resources": ui_resources}
+
+
+def _ui_resources(result):
+    """MCP UI resources (ui://, text/html) embedded in a tool result."""
+
+    out = []
+    for item in result.content:
+        resource = getattr(item, "resource", None)
+        if getattr(item, "type", None) != "resource" or resource is None:
+            continue
+        uri = str(getattr(resource, "uri", ""))
+        text = getattr(resource, "text", None)
+        if uri.startswith("ui://") and getattr(resource, "mimeType", "") == "text/html" and isinstance(text, str):
+            out.append({"uri": uri, "mimeType": "text/html", "text": text[:200_000]})
+    return out
 
 
 class PersonalRun(BaseModel):
@@ -140,7 +158,7 @@ class PersonalRun(BaseModel):
 
 
 @router.post("/personal")
-async def run_personal(payload: PersonalRun, request: Request, admin=Depends(require_admin)):
+async def run_personal(payload: PersonalRun, request: Request, user=Depends(require_member)):
     preset = next((p for p in personal_agent.PERSONAS if p["id"] == payload.persona_id), None)
     if payload.person:
         persona = {"id": "custom", "person": payload.person.strip(),

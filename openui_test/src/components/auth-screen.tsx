@@ -123,7 +123,7 @@ function Showcase() {
               ))}
             </ul>
             <div className="auth-demo__foot">
-              <Check size={13} /> Verified against 5 rows from <code>span_companies</code>
+              <Check size={13} /> Verified against 5 rows from your data
             </div>
           </div>
         </div>

@@ -25,10 +25,28 @@ export async function fetchCurrentUser(): Promise<SessionUser | null> {
   return data.user;
 }
 
+/** Browser-side choices (selected dataset, project, model, panels) belong to
+ * the person who made them: forget them when that person signs out. */
+export function clearLocalPreferences(): void {
+  try {
+    const keys: string[] = [];
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index);
+      if (key && (key.startsWith("qc-") || (key.startsWith("queryable-") && key !== "queryable-chat-theme"))) {
+        keys.push(key);
+      }
+    }
+    keys.forEach((key) => window.localStorage.removeItem(key));
+  } catch {
+    // Storage blocked: nothing to clear.
+  }
+}
+
 export async function logout(): Promise<void> {
   try {
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
   } finally {
+    clearLocalPreferences();
     window.location.assign("/login");
   }
 }
@@ -37,7 +55,7 @@ export async function logout(): Promise<void> {
 export async function errorMessage(response: Response, fallback: string): Promise<string> {
   try {
     const body = await response.json();
-    return body?.detail?.message ?? body?.error?.message ?? fallback;
+    return body?.detail?.message ?? body?.error?.message ?? body?.message ?? fallback;
   } catch {
     return fallback;
   }

@@ -105,7 +105,13 @@ class Settings:
     jev_timeout_seconds: float = _float("JEV_TIMEOUT_SECONDS", 8)
     jev_min_confidence: float = _float("JEV_MIN_CONFIDENCE", 0.6)
 
-    # Authentication
+    # Authentication (built-in username/password login)
+    # Environment: "production" turns on the fresh-deployment safety checks.
+    app_env: str = os.getenv("APP_ENV", "development").strip().lower()
+    # Create the demo projects for the bundled sample datasets at startup.
+    # Off by default: a fresh deployment starts with an empty library.
+    seed_sample_projects: bool = _bool("SEED_SAMPLE_PROJECTS", False)
+
     session_cookie_name: str = os.getenv("SESSION_COOKIE_NAME", "qc_session")
     session_ttl_minutes: int = _int("SESSION_TTL_MINUTES", 480)
     session_idle_minutes: int = _int("SESSION_IDLE_MINUTES", 60)
@@ -137,6 +143,21 @@ class Settings:
     max_question_chars: int = _int("MAX_QUESTION_CHARS", 2000)
     redact_pii: bool = _bool("REDACT_PII", True)
 
+    # External web research lane (backend/web_research.py). Never receives
+    # internal data; only the user's question goes to the search provider.
+    web_research_enabled: bool = _bool("WEB_RESEARCH_ENABLED", True)
+    # auto | tavily | brave | duckduckgo ("auto" = first configured, DuckDuckGo needs no key)
+    web_search_provider: str = os.getenv("WEB_SEARCH_PROVIDER", "auto").lower()
+    tavily_api_key: str = os.getenv("TAVILY_API_KEY", "")
+    brave_search_api_key: str = os.getenv("BRAVE_SEARCH_API_KEY", "")
+    web_max_sources: int = _int("WEB_MAX_SOURCES", 6)
+    web_pages_to_read: int = _int("WEB_PAGES_TO_READ", 3)
+    web_fetch_timeout_seconds: float = _float("WEB_FETCH_TIMEOUT_SECONDS", 8.0)
+    web_cache_seconds: int = _int("WEB_CACHE_SECONDS", 900)
+
+    # KPI monitors (backend/monitors.py): background check interval, 0 = only on demand
+    monitor_interval_minutes: int = _int("MONITOR_INTERVAL_MINUTES", 60)
+
     # Optional services
     graphiti_enabled: bool = _bool("GRAPHITI_ENABLED", False)
     neo4j_password: str = os.getenv("NEO4J_PASSWORD", "")
@@ -165,16 +186,33 @@ def openrouter_routing(model):
     return {"models": chain[:3]} if len(chain) > 1 else {}
 
 
-# The IBM HR attrition dataset (scripts/import_ibm_hr.py). The chatbot can
-# query it like any business collection, but the Insights dashboard and the
-# Analytics lab show it as its own dataset, never mixed into the default view.
-IBM_HR_COLLECTION = "ibm_hr_employees"
-SEPARATE_DATASET_COLLECTIONS = frozenset({IBM_HR_COLLECTION})
 
 # Collections that belong to the application itself. They are never exposed
 # to schema discovery, query generation or the query validator.
 INTERNAL_COLLECTIONS = frozenset(
     {"app_users", "app_sessions", "chat_threads", "audit_log", "app_api_keys", "app_usage", "app_feedback",
      "app_artifacts", "app_datasets", "app_dataset_edits", "app_projects", "app_catalog_meta", "agent_query_log",
-     "security_log"}
+     "security_log", "app_dataset_versions", "app_monitors", "app_saved_questions"}
 )
+
+
+# Database names that belong to development, tests or MongoDB itself. A
+# production deployment must use its own fresh database.
+NON_PRODUCTION_DATABASES = {"queryable_chatbot", "queryable_chatbot_test", "test", "admin", "local", "config"}
+
+
+def production_problems(config=None):
+    """Settings that are unsafe for APP_ENV=production (empty list = fine)."""
+
+    config = config or settings
+    if config.app_env != "production":
+        return []
+    problems = []
+    if config.allow_signup:
+        problems.append("ALLOW_SIGNUP must be false.")
+    if config.mongodb_db in NON_PRODUCTION_DATABASES:
+        problems.append(f"MONGODB_DB '{config.mongodb_db}' is a development/test database; use a fresh one.")
+    if config.seed_sample_projects:
+        problems.append("SEED_SAMPLE_PROJECTS must be false (the library starts empty).")
+    return problems
+

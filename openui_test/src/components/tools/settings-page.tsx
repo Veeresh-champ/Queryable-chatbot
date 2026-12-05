@@ -215,7 +215,7 @@ function AccountTab({ data, onRenamed }: { data: Overview; onRenamed: (name: str
           <div>
             <strong>{data.profile.display_name}</strong>
             <span>
-              @{data.profile.username} · {data.profile.role === "admin" ? "Administrator" : "Analyst"} · member since{" "}
+              @{data.profile.username} · {data.profile.role === "admin" ? "Administrator" : data.profile.role === "manager" ? "Manager" : "Analyst"} · member since{" "}
               {dateText(data.profile.created_at)}
             </span>
           </div>

@@ -90,7 +90,9 @@ type AdminUser = {
   api_keys: number;
 };
 
-type UserList = { users: AdminUser[]; plans: { id: string; name: string }[]; roles: string[]; me: string };
+type UserList = { users: AdminUser[]; plans: { id: string; name: string }[]; roles: string[]; me: string; can_manage?: boolean };
+
+const ROLE_PHRASE: Record<string, string> = { analyst: "an analyst", manager: "a manager", admin: "an administrator" };
 
 type Feedback = {
   up: number;
@@ -460,10 +462,11 @@ function UsersTab({ canManage }: { canManage: boolean }) {
                             value={user.role}
                             disabled={isMe || !canManage}
                             title={isMe ? "You can't change your own role" : !canManage ? "Only administrators can change roles" : undefined}
-                            onChange={(e) => void patch(user, { role: e.target.value }, `@${user.username} is now ${e.target.value === "admin" ? "an administrator" : "an analyst"}.`)}
+                            onChange={(e) => void patch(user, { role: e.target.value }, `@${user.username} is now ${ROLE_PHRASE[e.target.value] ?? e.target.value}.`)}
                             aria-label={`Role of ${user.username}`}
                           >
                             <option value="analyst">Analyst</option>
+                            <option value="manager">Manager</option>
                             <option value="admin">Admin</option>
                           </select>
                         </td>
@@ -711,7 +714,7 @@ export function AdminPage({ isAdmin, canManageUsers = false }: { isAdmin: boolea
     return (
       <ToolPage icon={<ShieldCheck size={13} />} eyebrow="Admin console" title="Administrators only">
         <div className="qc-state qc-state--error" role="alert">
-          <ShieldCheck size={18} /> <span>You need an administrator account to open the admin console.</span>
+          <ShieldCheck size={18} /> <span>You need an administrator or manager account to open the admin console.</span>
         </div>
       </ToolPage>
     );
@@ -722,7 +725,9 @@ export function AdminPage({ isAdmin, canManageUsers = false }: { isAdmin: boolea
       icon={<ShieldCheck size={13} />}
       eyebrow="Admin console"
       title="Workspace administration"
-      description="People, usage, answer quality and service health for the whole workspace, in one place."
+      description={canManageUsers
+        ? "People, usage, answer quality and service health for the whole workspace, in one place."
+        : "Read-only view for managers: people, usage, answer quality and service health."}
       actions={
         <button type="button" className="qc-ghost-button" onClick={overview.reload}>
           <RefreshCw size={13} /> Refresh

@@ -2,8 +2,9 @@
 
 Any signed-in user drops an ``.xlsx`` or ``.csv`` file, sees a preview of
 the detected columns and types, and imports it as a new MongoDB collection.
-Uploads by non-admins are **private** by default (owner and admins only)
-and can be shared with everyone by their owner; only the owner or an admin
+Every upload is **private** by default (owner and admins only), whoever
+uploads it, administrators included; sharing with everyone is an explicit
+choice (``visibility`` field, on upload or later); only the owner or an admin
 may replace, append to, edit or delete a dataset, and only admins put
 datasets into projects. The chatbot picks it up on the next question: schema
 discovery is cleared after every import, and uploaded collections are always
@@ -25,12 +26,18 @@ written; values without a number, or money without a unit, stay empty
 rather than being guessed. Yes/No columns with notes ("Yes (Dine-in)") get
 a boolean twin ``<column>_flag``. The original text is always kept.
 
+Deleting a dataset also removes what pointed at it (cell edits, monitors,
+version history, project membership, catalog tags) and clears the caches.
+A name that is taken by a dataset the uploader cannot see is reported as
+"not available", never as "belongs to another user".
+
 Every import, edit and delete is written to the admin audit log. Only
 collections created by an upload can be replaced or deleted from here; the
 sample collections are protected.
 """
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -52,6 +59,8 @@ from backend.schema_discovery import clear_schema_cache, get_schema
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
 
 datasets = db["app_datasets"]
+# One record per import: version history, source file and content hash.
+versions = db["app_dataset_versions"]
 
 MAX_FILE_BYTES = 15 * 1024 * 1024
 MAX_ROWS = 100_000
@@ -62,6 +71,8 @@ NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
 ALLOWED_SUFFIXES = (".csv", ".tsv", ".txt", ".xlsx", ".xlsm", ".json", ".jsonl", ".ndjson")
 TEMPORARY_HOURS = 24  # "Use without saving" uploads are dropped after this
 VISIBILITIES = ("private", "everyone")
+DEFAULT_VISIBILITY = "private"  # for every uploader, administrators included
+NAME_UNAVAILABLE = "That dataset name is not available. Pick another name."
 MAX_USER_DATASETS = int(os.getenv("MAX_USER_DATASETS", "25"))  # per non-admin user
 
 TRUE_WORDS = {"true", "yes", "y"}
@@ -73,6 +84,8 @@ FLOAT_RE = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 
 def ensure_indexes():
     datasets.create_index("name", unique=True)
+    versions.create_index([("name", 1), ("version", -1)])
+    versions.create_index("content_sha256")
     purge_expired()
 
 
@@ -82,15 +95,41 @@ def purge_expired(now=None):
     now = now or datetime.now(timezone.utc)
     gone = []
     for doc in datasets.find({"temporary": True, "expires_at": {"$lte": now}}, {"name": 1}):
-        db[doc["name"]].drop()
-        datasets.delete_one({"name": doc["name"]})
-        project_store.projects.update_many({}, {"$pull": {"datasets": doc["name"]}})
-        project_store.catalog_meta.delete_one({"_id": doc["name"]})
+        _remove_dataset(doc["name"], invalidate=False)
         gone.append(doc["name"])
     if gone:
-        invalidate_project_cache()
-        clear_schema_cache()
+        invalidate_caches()
     return gone
+
+
+def invalidate_caches():
+    """Forget everything derived from the set of datasets (after an import or delete)."""
+
+    invalidate_project_cache()
+    clear_schema_cache()
+    try:  # local import: chat_service imports this module
+        from backend import chat_service
+
+        chat_service._QUERY_CACHE.clear()
+    except Exception:  # noqa: BLE001 - caches expire on their own anyway
+        pass
+
+
+def _remove_dataset(name, invalidate=True):
+    """Drop an uploaded dataset and every record that refers to it."""
+
+    db[name].drop()
+    db[f"{name}__staging"].drop()
+    datasets.delete_one({"name": name})
+    versions.delete_many({"name": name})
+    project_store.projects.update_many({}, {"$pull": {"datasets": name}})
+    project_store.catalog_meta.delete_one({"_id": name})
+    # Orphans: cell-edit history (explorer) and monitors (alerts) on this dataset.
+    # Saved questions (app_saved_questions) store only question text, no dataset.
+    db["app_dataset_edits"].delete_many({"dataset": name})
+    db["app_monitors"].delete_many({"collection": name})
+    if invalidate:
+        invalidate_caches()
 
 
 def _bad(code, message, status=400):
@@ -668,15 +707,26 @@ def can_manage(user, dataset_doc):
     return user.get("role") == "admin" or (dataset_doc or {}).get("uploaded_by") == user.get("username")
 
 
-def _check_name(name, mode):
+def _can_see(actor, doc):
+    """May ``actor`` know this upload exists? (owner, admin, shared, or via a project)."""
+
+    if actor is None or _visible_to(actor, doc):
+        return True
+    return doc["name"] in project_store.allowed_collections(actor)
+
+
+def _check_name(name, mode, actor=None):
     if not NAME_PATTERN.match(name or ""):
         raise _bad("bad_name", "Use 2-48 lowercase letters, digits or _, starting with a letter.")
-    if name in INTERNAL_COLLECTIONS or name.startswith(("app_", "system")):
+    if name in INTERNAL_COLLECTIONS or name.startswith(("app_", "system")) or name.endswith("__staging"):
         raise _bad("bad_name", "That name is reserved by the application.")
     exists = name in db.list_collection_names()
-    uploaded = datasets.find_one({"name": name}) is not None
+    uploaded = datasets.find_one({"name": name})
     if exists and not uploaded:
         raise _bad("name_taken", f"'{name}' is a built-in collection and cannot be replaced. Pick another name.", 409)
+    if uploaded and not _can_see(actor, uploaded):
+        # Someone else's private dataset: do not reveal that it exists.
+        raise _bad("name_unavailable", NAME_UNAVAILABLE, 409)
     if uploaded and mode == "create":
         raise _bad("name_taken", f"A dataset called '{name}' already exists. Choose Replace or Append.", 409)
     return exists
@@ -699,12 +749,14 @@ async def preview(
 
     parsed = parse_upload(file.filename, await _read(file), sheet or None)
     suggested = suggested_name(file.filename, parsed["sheet"], parsed["sheets"])
-    existing = datasets.find_one({"name": suggested}, {"_id": 0, "name": 1})
+    existing = datasets.find_one({"name": suggested}, {"_id": 0, "name": 1, "uploaded_by": 1, "visibility": 1})
+    taken = bool(existing) or suggested in db.list_collection_names()
     return {
         "filename": file.filename,
         "suggested_name": suggested,
         "suggested_tags": suggested_tags(parsed["sheet"], parsed["sheets"]),
-        "exists": bool(existing) or suggested in db.list_collection_names(),
+        # Another user's private dataset is not mentioned (the upload says "not available").
+        "exists": taken and (not existing or _can_see(admin, existing)),
         "rows": len(parsed["documents"]),
         "columns": parsed["columns"],
         "sheets": parsed["sheets"],
@@ -748,6 +800,7 @@ async def upload(
     tags: str = Form(""),
     temporary: bool = Form(False),
     visibility: str | None = Form(None),
+    allow_duplicate: bool = Form(False),
     admin=Depends(require_member),
 ):
     """Import one file (or sheet) as a queryable collection, optionally into a project.
@@ -759,11 +812,45 @@ async def upload(
     purge_expired()
     return import_file(file.filename, await _read(file), actor=admin, name=name, label=label,
                        description=description, sheet=sheet, mode=mode, project=project, tags=tags,
-                       temporary=temporary, visibility=visibility)
+                       temporary=temporary, visibility=visibility, allow_duplicate=allow_duplicate)
+
+
+def content_hash(content, sheet=None):
+    """Identity of an import: the file bytes plus the worksheet read from it."""
+
+    digest = hashlib.sha256(content)
+    digest.update(b"\x00sheet:" + (sheet or "").encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _visible_to(actor, doc):
+    return can_manage(actor, doc) or doc.get("visibility") == "everyone"
+
+
+def find_duplicate(content_sha256, name, mode, actor):
+    """The dataset this exact content is already loaded into, if the actor can see it.
+
+    * create / replace: a live dataset whose current version has this content.
+    * append: any earlier import of this content into the same dataset
+      (appending the same file twice would double-count every row).
+    Datasets the actor may not see are ignored, so this never reveals them.
+    """
+
+    if mode == "append":
+        if versions.find_one({"name": name, "content_sha256": content_sha256}, {"_id": 1}):
+            return name
+        return None
+    for doc in datasets.find({"content_sha256": content_sha256}, {"name": 1, "uploaded_by": 1, "visibility": 1}):
+        if mode == "replace" and doc["name"] == name:
+            continue  # refreshing a dataset with the same file is harmless
+        if _visible_to(actor, doc):
+            return doc["name"]
+    return None
 
 
 def import_file(filename, content, actor, name=None, label=None, description="", sheet=None,
-                mode="create", project=None, tags="", temporary=False, visibility=None):
+                mode="create", project=None, tags="", temporary=False, visibility=None,
+                allow_duplicate=False):
     """Parse, validate and store one sheet. Shared by the upload API and scripts.
 
     Safe by construction: the target project and name are checked before
@@ -786,18 +873,29 @@ def import_file(filename, content, actor, name=None, label=None, description="",
             raise _bad("project_not_found", "The selected project does not exist.", 404)
     parsed = parse_upload(filename, content, sheet or None)
     name = (name or suggested_name(filename, parsed["sheet"], parsed["sheets"])).strip().lower()
-    _check_name(name, mode)
+    _check_name(name, mode, actor)
     existing = datasets.find_one({"name": name})
     if existing and not can_manage(actor, existing):
+        # Only reached for a dataset the actor can already see (shared or via a project).
         raise _bad("forbidden", f"'{name}' belongs to another user. Pick another name.", 403)
     if (not existing and not is_admin
             and datasets.count_documents({"uploaded_by": actor["username"]}) >= MAX_USER_DATASETS):
         raise _bad("quota", f"You can keep up to {MAX_USER_DATASETS} datasets. Delete one first.", 409)
     if visibility is None:
-        visibility = (existing or {}).get("visibility") or ("everyone" if is_admin else "private")
+        # Private by default for everyone; sharing is the uploader's explicit choice.
+        visibility = (existing or {}).get("visibility") or DEFAULT_VISIBILITY
     documents = parsed["documents"]
     if not documents:
         raise _bad("bad_file", "No rows with values were found.")
+    sha = content_hash(content, parsed["sheet"])
+    duplicate = None if allow_duplicate else find_duplicate(sha, name, mode, actor)
+    if duplicate:
+        message = (f"This file was already appended to '{duplicate}'. Appending it again would count every row twice."
+                   if mode == "append" else
+                   f"This exact file{' and sheet' if parsed['sheet'] else ''} is already loaded as '{duplicate}'.")
+        raise HTTPException(status_code=409, detail={
+            "code": "duplicate_import", "message": message + " Tick 'import anyway' to load it again.",
+            "dataset": duplicate})
 
     collection = db[name]
     if mode == "append":
@@ -816,6 +914,8 @@ def import_file(filename, content, actor, name=None, label=None, description="",
 
     now = datetime.now(timezone.utc)
     total = collection.count_documents({})
+    last = versions.find_one({"name": name}, {"version": 1}, sort=[("version", -1)])
+    version = ((last or {}).get("version") or ((existing or {}).get("version") or (1 if existing else 0))) + 1
     clean_label = (label or "").strip()[:80] or name.replace("_", " ").title()
     datasets.update_one(
         {"name": name},
@@ -831,6 +931,8 @@ def import_file(filename, content, actor, name=None, label=None, description="",
                 "uploaded_by": (existing or {}).get("uploaded_by") or actor["username"],
                 "uploaded_at": now,
                 "visibility": visibility,
+                "version": version,
+                "content_sha256": sha,
             },
             "$setOnInsert": {"name": name, "created_at": now},
         },
@@ -844,10 +946,15 @@ def import_file(filename, content, actor, name=None, label=None, description="",
     clean_tags = project_store._clean_tags(tags.split(",")) if tags else []
     if clean_tags:
         project_store.catalog_meta.update_one({"_id": name}, {"$set": {"tags": clean_tags}}, upsert=True)
-    clear_schema_cache()
-    invalidate_project_cache()
+    invalidate_caches()
     if target_project:
         project_store.assign(target_project["_id"], [name])
+    versions.insert_one({
+        "name": name, "version": version, "mode": mode, "content_sha256": sha,
+        "filename": filename, "sheet": parsed["sheet"], "rows_imported": len(documents), "rows_total": total,
+        "columns": [{"name": c["name"], "type": c["type"]} for c in parsed["columns"]],
+        "imported_by": actor["username"], "imported_at": now,
+    })
     _audit(actor, "dataset.upload", name,
            {"filename": filename, "sheet": parsed["sheet"], "rows": len(documents), "mode": mode,
             "columns": len(parsed["columns"]), "project": project, "tags": clean_tags, "temporary": temporary})
@@ -864,6 +971,8 @@ def import_file(filename, content, actor, name=None, label=None, description="",
         "temporary": temporary,
         "expires_hours": TEMPORARY_HOURS if temporary else None,
         "visibility": visibility,
+        "version": version,
+        "content_sha256": sha,
     }
 
 
@@ -909,15 +1018,27 @@ def keep_dataset(name: str, admin=Depends(require_member)):
     return {"name": name, "dataset": _public_meta(datasets.find_one({"name": name}))}
 
 
+@router.get("/{name}/versions")
+def dataset_versions(name: str, user=Depends(require_member)):
+    """Import history of one dataset: every version, file, sheet, rows and who loaded it."""
+
+    doc = datasets.find_one({"name": name})
+    if not doc or not _visible_to(user, doc):
+        raise _bad("not_found", "Dataset not found.", 404)
+    history = []
+    for v in versions.find({"name": name}, {"_id": 0}).sort("version", -1).limit(100):
+        v["imported_at"] = _iso(v.get("imported_at"))
+        v["content_sha256"] = (v.get("content_sha256") or "")[:16]
+        v["columns"] = len(v.get("columns") or [])
+        history.append(v)
+    return {"name": name, "label": doc.get("label"), "current_version": doc.get("version") or 1,
+            "versions": history}
+
+
 @router.delete("/{name}")
 def delete_dataset(name: str, admin=Depends(require_member)):
     doc = _uploaded(name, admin)
-    db[name].drop()
-    datasets.delete_one({"name": name})
-    project_store.projects.update_many({}, {"$pull": {"datasets": name}})
-    project_store.catalog_meta.delete_one({"_id": name})
-    invalidate_project_cache()
-    clear_schema_cache()
+    _remove_dataset(name)
     _audit(admin, "dataset.delete", name, {"rows": doc.get("rows"), "filename": doc.get("filename")})
     return {"deleted": name}
 

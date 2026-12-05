@@ -16,10 +16,11 @@ from backend import a2a, account, admin, agent_api, agent_playground, agents, ar
 from backend.admin import require_admin
 from backend.auth import require_user
 from backend.chat_service import ChatRun, model_options, with_heartbeat
-from backend.config import settings
-from backend.db import db, ping, project_scope
+from backend.config import production_problems, settings
+from backend.db import ping, project_scope
 from backend.guardrails import GuardrailViolation, check_question
-from backend import analytics, dashboard, hr_analytics, insights, project_lab
+from backend import dashboard, insights, project_lab
+from backend import auto_insights, monitors, saved_questions, web_research
 from backend.langchain_agent import run_langchain_agent
 from backend.jev_router import route_question
 from backend.observability import logger, metrics_snapshot
@@ -30,8 +31,14 @@ from backend.openui_validator import validate as validate_openui
 
 @asynccontextmanager
 async def lifespan(app):
+    problems = production_problems()
+    if problems:
+        # Fail fast: a misconfigured production server must not start serving.
+        raise RuntimeError("Unsafe production settings: " + " ".join(problems))
     startup()
+    monitor_task = asyncio.create_task(monitors.background_loop())
     yield
+    monitor_task.cancel()
     executor.shutdown(wait=False, cancel_futures=True)
 
 
@@ -65,6 +72,8 @@ app.include_router(agent_api.router)
 app.include_router(agent_api.admin_router)
 app.include_router(a2a.router)
 app.include_router(agent_playground.router)
+app.include_router(monitors.router)
+app.include_router(saved_questions.router)
 
 executor = ThreadPoolExecutor(max_workers=4)
 
@@ -84,7 +93,11 @@ def startup():
         explorer.ensure_indexes()
         projects.ensure_indexes()
         agent_api.ensure_indexes()
-        created = projects.bootstrap_defaults()
+        monitors.ensure_indexes()
+        saved_questions.ensure_indexes()
+        # Demo projects for the bundled sample datasets: off unless asked for,
+        # so a fresh deployment starts with an empty library.
+        created = projects.bootstrap_defaults() if settings.seed_sample_projects else 0
         if created:
             logger.info("Created %s default project(s) for the sample data", created)
     except Exception as error:  # MongoDB down: the API still starts
@@ -118,9 +131,17 @@ def _allowed_origins():
 
 @app.middleware("http")
 async def reject_cross_site_writes(request: Request, call_next):
-    """CSRF protection: state-changing API calls must come from the app."""
+    """CSRF protection: state-changing calls must come from the app.
 
-    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/"):
+    Covers the JSON API (``/api/...``) and the root-level ``/ask`` and
+    ``/a2a`` endpoints, which also accept the session cookie. Calls with no
+    Origin header (scripts, other agents using an API key) are not browser
+    cross-site requests and pass.
+    """
+
+    path = request.url.path
+    protected = path.startswith(("/api/", "/ask/", "/a2a/")) or path in {"/ask", "/a2a"}
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and protected:
         origin = request.headers.get("origin")
         if origin and origin.rstrip("/") not in _allowed_origins():
             return JSONResponse(
@@ -303,27 +324,7 @@ def _data_call(function, *args, **kwargs):
                                                      "message": "The database is not reachable right now."})
 
 
-DATASETS = {"span": (insights.overview, analytics.lab), "ibm_hr": (hr_analytics.overview, hr_analytics.lab)}
 # The collection each fixed dashboard reads; the user must be allowed to read it.
-DATASET_COLLECTIONS = {"span": "span_companies", "ibm_hr": "ibm_hr_employees"}
-
-
-def _dataset(name):
-    if name not in DATASETS:
-        raise HTTPException(status_code=400, detail={"code": "bad_request",
-                                                     "message": f"Unknown dataset. Use one of: {', '.join(DATASETS)}."})
-    return DATASETS[name]
-
-
-@app.get("/api/datasets")
-async def datasets(user=Depends(require_user)):
-    """Datasets the Insights dashboard and Analytics lab can switch between."""
-
-    allowed = await asyncio.to_thread(projects.allowed_collections, user, None)
-    every = await asyncio.to_thread(hr_analytics.datasets)
-    return {"datasets": [d for d in every if DATASET_COLLECTIONS.get(d["id"]) in allowed]}
-
-
 async def _scoped(user, project, function, *args):
     """Run a data helper limited to what this user may read (and the chosen project).
 
@@ -334,37 +335,6 @@ async def _scoped(user, project, function, *args):
     allowed = await asyncio.to_thread(projects.allowed_collections, user, project or None)
     with project_scope(allowed):
         return await asyncio.to_thread(_data_call, function, *args)
-
-
-async def _scoped_dataset(user, project, dataset, function):
-    """Like _scoped, but refuses when the dashboard's collection is outside the
-    user's projects (restricted, switched off, or not in the chosen project)."""
-
-    allowed = await asyncio.to_thread(projects.allowed_collections, user, project or None)
-    name = DATASET_COLLECTIONS[dataset]
-    # A collection that does not exist has nothing to leak (the dashboard shows
-    # an empty state); an existing one must be inside the user's projects.
-    if name not in allowed and name in await asyncio.to_thread(db.list_collection_names):
-        raise HTTPException(status_code=404, detail={"code": "not_available",
-                                                     "message": "This dataset is not available to you."})
-    with project_scope(allowed):
-        return await asyncio.to_thread(_data_call, function)
-
-
-@app.get("/api/insights/overview")
-async def insights_overview(dataset: str = "span", project: str | None = None, user=Depends(require_user)):
-    """KPI tiles, chart panels, maps and headline insights for the dashboard."""
-
-    overview, _ = _dataset(dataset)
-    return await _scoped_dataset(user, project, dataset, overview)
-
-
-@app.get("/api/analytics/lab")
-async def analytics_lab(dataset: str = "span", project: str | None = None, user=Depends(require_user)):
-    """Relationship views, statistics and forecast for the Analytics lab page."""
-
-    _, lab = _dataset(dataset)
-    return await _scoped_dataset(user, project, dataset, lab)
 
 
 @app.get("/api/analytics/project-lab")
@@ -379,6 +349,48 @@ async def analytics_dataset_lab(collection: str, project: str | None = None, use
     """Animated deep dive into one dataset (any kind: companies, employees, orders)."""
 
     return await _scoped(user, project, project_lab.dataset_lab, collection)
+
+
+@app.get("/api/insights/auto")
+async def automatic_insights(collection: str, project: str | None = None, user=Depends(require_user)):
+    """Ranked insights discovered from every record of one dataset the user may read."""
+
+    allowed = await asyncio.to_thread(projects.allowed_collections, user, project or None)
+    if collection not in allowed:
+        raise HTTPException(status_code=404, detail={"code": "not_available",
+                                                     "message": "This dataset is not available to you."})
+    with project_scope(allowed):
+        return await asyncio.to_thread(_data_call, auto_insights.analyze, collection)
+
+
+@app.get("/api/research/status")
+async def research_status(user=Depends(require_user)):
+    """Whether the external web research lane is available (no secrets)."""
+
+    return web_research.status()
+
+
+@app.post("/api/research")
+async def research(request: Request, user=Depends(require_user)):
+    """External web research on its own: cited findings, never internal data."""
+
+    check_rate_limit(user)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    question = str((body or {}).get("question") or "").strip()
+    if not question:
+        raise HTTPException(status_code=400, detail={"code": "bad_request", "message": "question is required."})
+    try:
+        question = check_question(question)
+        return await asyncio.to_thread(web_research.research, question)
+    except GuardrailViolation as violation:
+        raise HTTPException(status_code=400, detail={"code": violation.code, "message": violation.message})
+    except web_research.ResearchBlocked as blocked:
+        raise HTTPException(status_code=400, detail={"code": "pii_blocked", "message": str(blocked)})
+    except web_research.ResearchUnavailable as unavailable:
+        raise HTTPException(status_code=503, detail={"code": "research_unavailable", "message": str(unavailable)})
 
 
 @app.get("/api/dashboard")
@@ -444,16 +456,6 @@ class QuestionRequest(BaseModel):
     project: str | None = None
 
 
-def log_jev_result(question, jev_future, started_at):
-    """Log Jev's result when the background request finishes."""
-    elapsed = time.perf_counter() - started_at
-    try:
-        result = jev_future.result()
-        logger.info("/ask jev finished in %.2fs: %s", elapsed, result)
-    except Exception as error:  # noqa: BLE001
-        logger.warning("/ask jev failed after %.2fs: %s", elapsed, type(error).__name__)
-
-
 @app.post("/ask")
 @app.post("/api/ask")  # same endpoint, reachable through the frontend's /api proxy
 async def ask_question(request: QuestionRequest, user=Depends(require_user)):
@@ -473,12 +475,6 @@ async def ask_question(request: QuestionRequest, user=Depends(require_user)):
 
     loop = asyncio.get_running_loop()
     allowed = await asyncio.to_thread(projects.allowed_collections, user, request.project)
-
-    # Start Jev in the background and log it when it finishes, without
-    # delaying the answer.
-    jev_started = time.perf_counter()
-    jev_future = executor.submit(route_question, question)
-    jev_future.add_done_callback(lambda future: log_jev_result(question, future, jev_started))
 
     try:
         # run_in_executor does not carry context variables: run inside a copied context.

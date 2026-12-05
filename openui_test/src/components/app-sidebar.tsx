@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { AgentInterface, useNav } from "@openuidev/react-ui";
 import {
+  Bell,
   BookOpen,
   ChevronDown,
   Database,
@@ -16,6 +17,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Sparkles,
   Sun,
   Table2,
   Target,
@@ -31,6 +33,8 @@ export const TOOL_ROUTES = {
   explorer: "explorer",
   lab: "lab",
   insights: "insights",
+  autoInsights: "auto-insights",
+  monitors: "monitors",
   opportunities: "opportunities",
   geo: "geo",
   catalog: "catalog",
@@ -46,21 +50,31 @@ const TOOLS = [
   { path: TOOL_ROUTES.explorer, label: "Data explorer", icon: <Table2 size={16} /> },
   { path: TOOL_ROUTES.lab, label: "Analytics lab", icon: <Orbit size={16} /> },
   { path: TOOL_ROUTES.insights, label: "Insights studio", icon: <Lightbulb size={16} /> },
+  { path: TOOL_ROUTES.autoInsights, label: "Automated insights", icon: <Sparkles size={16} /> },
+  { path: TOOL_ROUTES.monitors, label: "KPI monitors", icon: <Bell size={16} /> },
   { path: TOOL_ROUTES.opportunities, label: "Opportunities", icon: <Target size={16} /> },
   { path: TOOL_ROUTES.geo, label: "Geo explorer", icon: <Globe2 size={16} /> },
 ];
 
-/** Workspace pages. The Admin console and Data catalog (which change users,
- * projects and datasets) are for administrators; the rest are read-only and
- * open to every signed-in user. */
-const ADMIN_TOOLS = [
-  { path: TOOL_ROUTES.admin, label: "Admin console", icon: <ShieldCheck size={16} />, adminOnly: true },
-  { path: TOOL_ROUTES.catalog, label: "Data catalog", icon: <Database size={16} />, adminOnly: true },
-  { path: TOOL_ROUTES.prompts, label: "Prompt library", icon: <BookOpen size={16} /> },
-  { path: TOOL_ROUTES.connections, label: "Agent connections", icon: <Workflow size={16} />, adminOnly: true },
-  { path: TOOL_ROUTES.agents, label: "Agent map", icon: <Network size={16} /> },
-  { path: TOOL_ROUTES.integrations, label: "Integrations", icon: <Plug size={16} /> },
+/** Workspace pages and who sees them. The backend enforces the same rules:
+ *   manager - Admin console: people and roles (managers read-only, admins change)
+ *   all     - every tool, for every signed-in user; each person sees only
+ *             their own data (and data shared with them) */
+type Access = "admin" | "manager" | "all";
+const ADMIN_TOOLS: { path: string; label: string; icon: React.ReactNode; access: Access }[] = [
+  { path: TOOL_ROUTES.admin, label: "Admin console", icon: <ShieldCheck size={16} />, access: "manager" },
+  { path: TOOL_ROUTES.catalog, label: "Data catalog", icon: <Database size={16} />, access: "all" },
+  { path: TOOL_ROUTES.prompts, label: "Prompt library", icon: <BookOpen size={16} />, access: "all" },
+  { path: TOOL_ROUTES.connections, label: "Agent connections", icon: <Workflow size={16} />, access: "all" },
+  { path: TOOL_ROUTES.agents, label: "Agent map", icon: <Network size={16} />, access: "all" },
+  { path: TOOL_ROUTES.integrations, label: "Integrations", icon: <Plug size={16} />, access: "all" },
 ];
+
+function canSee(access: Access, role: string) {
+  if (access === "all") return true;
+  if (access === "manager") return role === "admin" || role === "manager";
+  return role === "admin";
+}
 
 /** Gear button that opens Settings (sidebar footer and mobile header). */
 export function SettingsButton({ className = "qc-icon-button" }: { className?: string }) {
@@ -175,7 +189,7 @@ export function renderSidebar({
 
       {user && (
         <SideSection id="admin" label="Admin">
-          {ADMIN_TOOLS.filter((tool) => !("adminOnly" in tool && tool.adminOnly) || user.role === "admin").map((tool) => (
+          {ADMIN_TOOLS.filter((tool) => canSee(tool.access, user.role)).map((tool) => (
             <AgentInterface.SidebarItem
               key={tool.path}
               icon={tool.icon}
@@ -201,7 +215,9 @@ export function renderSidebar({
             <span>
               {user.role === "admin"
                 ? "Administrator"
-                : user.plan
+                : user.role === "manager"
+                  ? "Manager"
+                  : user.plan
                   ? `${user.plan.charAt(0).toUpperCase()}${user.plan.slice(1)} plan`
                   : "Analyst"}
             </span>

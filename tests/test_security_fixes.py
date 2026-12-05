@@ -61,11 +61,18 @@ def test_analyst_cannot_make_themselves_admin(logged_in):
     assert users.find_one({"username": "tester"}).get("role", "analyst") == "analyst"
 
 
-@pytest.mark.parametrize("path", [
-    "/api/admin/agents", "/api/admin/integrations", "/api/catalog", "/api/projects",
-])
+@pytest.mark.parametrize("path", ["/api/catalog", "/api/projects"])
 def test_workspace_pages_are_open_to_members(logged_in, path):
     assert logged_in.get(path).status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/api/admin/agents", "/api/admin/integrations"])
+def test_agent_map_is_open_to_everyone_signed_in(logged_in, app_client, path):
+    # Open to every user; the map lists only datasets the caller may read
+    # (test_hardening checks that private uploads of others stay hidden).
+    assert logged_in.get(path).status_code == 200
+    logged_in.post("/api/auth/logout")
+    assert app_client.get(path).status_code == 401
 
 
 @pytest.mark.parametrize("path", [

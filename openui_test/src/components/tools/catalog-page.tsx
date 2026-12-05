@@ -40,7 +40,7 @@ import {
  */
 
 type Field = { name: string; type: string; samples: Record<string, unknown>[] };
-type Collection = { name: string; documents: number; source: "upload" | "sample"; fields: Field[]; active: boolean };
+type Collection = { name: string; documents: number; source: "upload" | "sample"; fields: Field[]; active: boolean; can_manage?: boolean };
 
 const NUMERIC = new Set(["int", "float", "Int64", "Decimal128"]);
 const UNASSIGNED = "__unassigned";
@@ -186,6 +186,7 @@ function DatasetCard({
   collection,
   projects,
   currentProject,
+  isAdmin = false,
   allTags,
   onChanged,
   onError,
@@ -194,6 +195,7 @@ function DatasetCard({
   collection?: Collection;
   projects: Project[];
   currentProject: string | null;
+  isAdmin?: boolean;
   allTags: string[];
   onChanged: () => void;
   onError: (message: string) => void;
@@ -219,7 +221,7 @@ function DatasetCard({
       </header>
       <div className="qc-tags">
         <code>{dataset.name}</code>
-        <span className={`qc-catalog__badge qc-catalog__badge--${dataset.source ?? "sample"}`}>{dataset.source === "upload" ? "Uploaded" : "Built-in"}</span>
+        {dataset.source === "upload" && <span className="qc-catalog__badge qc-catalog__badge--upload">Uploaded</span>}
         {dataset.temporary && (
           <span className="qc-tag" title="Uploaded with 'Use without saving'">
             <Clock size={11} /> Temporary{dataset.expires_at ? ` · until ${new Date(dataset.expires_at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}
@@ -262,7 +264,7 @@ function DatasetCard({
         </ul>
       )}
       <footer>
-        <select className="qc-select" aria-label="Move to project" value={currentProject ?? ""}
+        {isAdmin && <select className="qc-select" aria-label="Move to project" value={currentProject ?? ""}
                 onChange={(e) => {
                   const target = e.target.value;
                   void run(() => (target
@@ -272,7 +274,7 @@ function DatasetCard({
           {!currentProject && <option value="">Move to project…</option>}
           {currentProject && <option value="">Unassigned</option>}
           {projects.map((p) => <option key={p.id} value={p.id}>{p.id === currentProject ? `In ${p.name}` : p.name}</option>)}
-        </select>
+        </select>}
         {collection && (
           <button type="button" className="qc-ghost-button" onClick={() => setOpen(open === "fields" ? "" : "fields")}>
             {collection.fields.length} fields
@@ -288,7 +290,7 @@ function DatasetCard({
             <Save size={13} /> Keep
           </button>
         )}
-        {dataset.source === "upload" && (
+        {dataset.source === "upload" && (isAdmin || collection?.can_manage) && (
           <button type="button" className="qc-ghost-button qc-ghost-button--danger" onClick={() => {
             if (window.confirm(`Delete the dataset "${dataset.label ?? dataset.name}" and its rows? This cannot be undone.`)) {
               void run(() => send(`/api/catalog/${encodeURIComponent(dataset.name)}`, "DELETE"));
@@ -327,7 +329,7 @@ function FolderCard({ name, detail, enabled, tags, members, onOpen }: {
   );
 }
 
-export function CatalogPage() {
+export function CatalogPage({ isAdmin = false }: { isAdmin?: boolean }) {
   const { data, error, loading, reload } = useProjects();
   const catalog = useApi<{ collections: Collection[] }>("/api/catalog");
   // null = the folder grid; a project id or UNASSIGNED = that folder, opened.
@@ -393,7 +395,7 @@ export function CatalogPage() {
     return (
       <div className="qc-dataset-grid">
         {shown.map(({ d, p }) => (
-          <DatasetCard key={d.name} dataset={d} collection={collections.get(d.name)} projects={projects} currentProject={p?.id ?? null}
+          <DatasetCard key={d.name} dataset={d} collection={collections.get(d.name)} projects={projects} currentProject={p?.id ?? null} isAdmin={isAdmin}
                        allTags={allTags} onChanged={refresh} onError={setActionError} />
         ))}
       </div>
@@ -409,10 +411,12 @@ export function CatalogPage() {
   return (
     <ToolPage
       icon={<Database size={13} />}
-      eyebrow="Data catalog · Admin"
-      title="Projects and datasets"
-      description="Each project is a folder of datasets. Open a folder to see, tag and manage its datasets. A project that is off is invisible to the chatbot, dashboards and opportunities; members-only projects are visible only to the people you choose."
-      actions={
+      eyebrow="Data catalog"
+      title={isAdmin ? "Projects and datasets" : "Your datasets"}
+      description={isAdmin
+        ? "Each project is a folder of datasets. Open a folder to see, tag and manage its datasets. A project that is off is invisible to the chatbot, dashboards and opportunities; members-only projects are visible only to the people you choose."
+        : "Datacards you uploaded and datasets shared with you. Private uploads are visible only to you."}
+      actions={!isAdmin ? undefined :
         <button type="button" className="qc-primary-button" onClick={() => setMode(mode === "new" ? "" : "new")}>
           {mode === "new" ? <X size={15} /> : <FolderPlus size={15} />} {mode === "new" ? "Close" : "New project"}
         </button>
@@ -454,10 +458,24 @@ export function CatalogPage() {
                         onOpen={() => { setOpen(p.id); setMode(""); }} />
           ))}
           {showUnassigned && (
-            <FolderCard name="Unassigned" tags={[]} detail={`${unassigned.length} dataset(s), readable by everyone`}
+            <FolderCard name={isAdmin ? "Not in a project" : "My datasets"} tags={[]} detail={`${unassigned.length} dataset(s)`}
                         onOpen={() => { setOpen(UNASSIGNED); setMode(""); }} />
           )}
-          {!visibleFolders.length && !showUnassigned && <p className="qc-muted">No folder matches the search.</p>}
+          {!visibleFolders.length && !showUnassigned && searching && <p className="qc-muted">No folder matches the search.</p>}
+        </section>
+      )}
+
+      {data && open === null && !searching && !projects.length && !unassigned.length && (
+        <section className="qc-tile" aria-label="No datasets yet">
+          <h3 className="qc-tile__title"><FileSpreadsheet size={15} /> No datasets yet</h3>
+          <p className="qc-muted">Upload a CSV or Excel file to get started. Once it is imported you can ask questions about it, build dashboards and group it into projects.</p>
+          {mode === "upload" ? (
+            <DatasetUpload projects={projects} onDone={() => { setMode(""); refresh(); }} onCancel={() => setMode("")} />
+          ) : (
+            <div>
+              <button type="button" className="qc-primary-button" onClick={() => setMode("upload")}><FileSpreadsheet size={15} /> Upload a dataset</button>
+            </div>
+          )}
         </section>
       )}
 
@@ -466,8 +484,8 @@ export function CatalogPage() {
           <div className="qc-project-detail__head">
             <div>
               {back}
-              <h2><FolderOpen size={18} /> Unassigned datasets</h2>
-              <p>Not in any project. Every signed-in user can query them. Move them into a project to control access.</p>
+              <h2><FolderOpen size={18} /> {isAdmin ? "Not in a project" : "My datasets"}</h2>
+              <p>Private uploads are visible only to the person who uploaded them; shared ones to everyone.</p>
             </div>
             <button type="button" className="qc-ghost-button" onClick={() => setMode(mode === "upload" ? "" : "upload")}><FileSpreadsheet size={13} /> Add dataset</button>
           </div>
@@ -493,7 +511,7 @@ export function CatalogPage() {
                 </span>
               </div>
             </div>
-            <div className="qc-project-detail__actions">
+            {isAdmin && <div className="qc-project-detail__actions">
               <label className="qc-switch" title="When off, nobody can query this project's datasets">
                 <input type="checkbox" role="switch" checked={current.enabled} onChange={() => void toggle(current)} />
                 {current.enabled ? "On" : "Off"}
@@ -501,7 +519,7 @@ export function CatalogPage() {
               <button type="button" className="qc-ghost-button" onClick={() => setMode(mode === "edit" ? "" : "edit")}><Pencil size={13} /> Edit</button>
               <button type="button" className="qc-ghost-button" onClick={() => setMode(mode === "upload" ? "" : "upload")}><FileSpreadsheet size={13} /> Add dataset</button>
               <button type="button" className="qc-ghost-button qc-ghost-button--danger" onClick={() => void remove(current)} aria-label="Delete project"><Trash2 size={13} /></button>
-            </div>
+            </div>}
           </div>
 
           {mode === "edit" && (

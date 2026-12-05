@@ -12,6 +12,9 @@ reach these routes). Every change an admin makes is written to
     POST   /api/admin/users/{username}/sessions/revoke -> sign them out everywhere
     GET    /api/admin/audit                        -> recent admin actions
 
+Managers can read the overview, users and audit log; every change
+requires an administrator.
+
 Feedback analytics stay at ``GET /api/feedback/summary`` (also admin only).
 
 Safety rules: an admin cannot demote or disable themselves, and the last
@@ -48,13 +51,23 @@ audit_log = db["audit_log"]
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
-ROLES = ("analyst", "admin")
+# analyst = standard user. manager = read-only access to the admin console
+# (overview, users, audit, feedback, agent map) without changing anything.
+ROLES = ("analyst", "manager", "admin")
+MANAGER_ROLES = frozenset({"manager", "admin"})
 AUDIT_LIMIT = 50
 
 
 def require_admin(user=Depends(require_session_user)):
     if user.get("role") != "admin":
         raise HTTPException(status_code=403, detail={"code": "forbidden", "message": "Administrators only."})
+    return user
+
+
+def require_manager(user=Depends(require_session_user)):
+    """Administrators and managers (read-only admin pages)."""
+    if user.get("role") not in MANAGER_ROLES:
+        raise HTTPException(status_code=403, detail={"code": "forbidden", "message": "Managers and administrators only."})
     return user
 
 
@@ -113,7 +126,7 @@ def _counts_by_user(collection, match=None):
 # --------------------------------------------------
 
 @router.get("/overview")
-def overview(admin=Depends(require_admin)):
+def overview(admin=Depends(require_manager)):
     days = _days()
     today = days[-1]
     week = set(days[-7:])
@@ -231,7 +244,7 @@ def _public_user(doc, usage_14d, last_day, conversations, artifact_counts, key_c
 
 
 @router.get("/users")
-def list_users(q: str | None = None, admin=Depends(require_admin)):
+def list_users(q: str | None = None, admin=Depends(require_manager)):
     query = {}
     if q and q.strip():
         pattern = re.escape(q.strip()[:60])
@@ -263,6 +276,7 @@ def list_users(q: str | None = None, admin=Depends(require_admin)):
         "plans": [{"id": plan["id"], "name": plan["name"]} for plan in PLANS.values()],
         "roles": list(ROLES),
         "me": admin["username"],
+        "can_manage": admin.get("role") == "admin",
     }
 
 
@@ -387,7 +401,7 @@ def revoke_sessions(username: str, admin=Depends(require_admin)):
 # --------------------------------------------------
 
 @router.get("/audit")
-def audit(admin=Depends(require_admin)):
+def audit(admin=Depends(require_manager)):
     return {
         "events": [
             {

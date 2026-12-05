@@ -1,2 +1,4 @@
 # Known false positive: a dummy password in a test (reviewed in docs/security).
 e8616d32974209e6808648060e73640bb554b976:tests/test_chat_flow.py:generic-api-key:256
+# Known false positive: dummy secret in a Better Auth test file (auth-service/ was removed).
+3d299ad5ccf5f1240b0e35c99c10d8508eeef956:auth-service/test/sso.test.js:generic-api-key:12

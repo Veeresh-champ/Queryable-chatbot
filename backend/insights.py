@@ -10,9 +10,10 @@
 import re
 import statistics
 
-from backend.config import SEPARATE_DATASET_COLLECTIONS, settings
-from backend.db import db
+from backend.config import settings
+from backend.db import read_db
 from backend.geo import build_geo_payload, lookup
+from backend.guardrails import is_pii_field, redact_pii
 from backend.schema_discovery import get_schema
 
 MAX_TIME_MS = settings.mongo_max_time_ms
@@ -170,7 +171,8 @@ def result_insights(rows):
 # ---------------------------------------------------------------- dashboard
 
 def _agg(collection, pipeline):
-    return list(db[collection].aggregate(pipeline, maxTimeMS=MAX_TIME_MS))
+    # Read-only connection and time limit; rows are masked like any result.
+    return redact_pii(list(read_db[collection].aggregate(pipeline, maxTimeMS=MAX_TIME_MS)))
 
 
 def _group(collection, by, value=None, op="$sum", limit=12, sort_by_label=False):
@@ -197,87 +199,6 @@ def _headline(panel):
     return _category_insights(pairs, panel["metric"])[0]
 
 
-def overview():
-    # Separately switched datasets (IBM HR) get their own dashboard.
-    schema = {name: fields for name, fields in get_schema().items() if name not in SEPARATE_DATASET_COLLECTIONS}
-    kpis, panels = [], []
-
-    counts = []
-    for name in sorted(schema):
-        counts.append({"id": f"count:{name}", "label": _pretty(name), "value": db[name].estimated_document_count(),
-                     "format": "number", "hint": "documents"})
-
-    if _has(schema, "span_companies", "annual_hr_tech_spend_usd"):
-        stats = _agg("span_companies", [{"$group": {
-            "_id": None, "total": {"$sum": "$annual_hr_tech_spend_usd"},
-            "avg": {"$avg": "$annual_hr_tech_spend_usd"}, "employees": {"$sum": "$employee_count"}}}])
-        if stats:
-            kpis.insert(0, {"id": "hr_spend", "label": "HR tech spend", "value": stats[0]["total"],
-                            "format": "currency", "hint": f"avg {_fmt(stats[0]['avg'])} per company"})
-            if stats[0].get("employees"):
-                kpis.insert(1, {"id": "employees", "label": "Employees covered", "value": stats[0]["employees"],
-                                "format": "number", "hint": "across all companies"})
-        if _has(schema, "span_companies", "industry"):
-            panels.append({"id": "industry_spend", "title": "HR tech spend by industry", "kind": "bar",
-                           "metric": "Spend (USD)", "format": "currency",
-                           "rows": _group("span_companies", "industry", "annual_hr_tech_spend_usd")})
-        if _has(schema, "span_companies", "deployment_type"):
-            panels.append({"id": "deployment", "title": "Deployment mix", "kind": "donut",
-                           "metric": "Companies", "format": "number",
-                           "rows": _group("span_companies", "deployment_type", limit=6)})
-        if _has(schema, "span_companies", "hr_technology"):
-            panels.append({"id": "technologies", "title": "Most used HR technologies", "kind": "bar",
-                           "metric": "Companies", "format": "number",
-                           "rows": _group("span_companies", "hr_technology", limit=8)})
-
-    if _has(schema, "sales_cleaned", "Revenue", "year", "month"):
-        rows = _agg("sales_cleaned", [
-            {"$group": {"_id": {"year": "$year", "month": "$month"}, "value": {"$sum": "$Revenue"}}},
-            {"$sort": {"_id.year": 1, "_id.month": 1}},
-        ])
-        series = [{"label": f"{r['_id']['year']}-{int(r['_id']['month']):02d}", "value": round(float(r["value"]), 2)}
-                  for r in rows if r["_id"].get("year") and r["_id"].get("month")]
-        if series:
-            kpis.insert(0, {"id": "revenue", "label": "Revenue", "value": sum(r["value"] for r in series),
-                            "format": "currency", "hint": f"{len(series)} months of sales"})
-            panels.append({"id": "revenue_trend", "title": "Monthly revenue", "kind": "line",
-                           "metric": "Revenue", "format": "currency", "rows": series[-24:]})
-
-    if _has(schema, "orders", "status"):
-        status = _group("orders", "status", limit=8)
-        panels.append({"id": "order_status", "title": "Orders by status", "kind": "donut",
-                       "metric": "Orders", "format": "number", "rows": status})
-        total = sum(r["value"] for r in status)
-        done = sum(r["value"] for r in status if r["label"].lower() in {"completed", "delivered"})
-        if total:
-            kpis.append({"id": "completion", "label": "Order completion", "value": done / total,
-                         "format": "percent", "hint": f"{_fmt(done)} of {_fmt(total)} orders"})
-
-    if _has(schema, "products", "category"):
-        panels.append({"id": "products", "title": "Products by category", "kind": "bar",
-                       "metric": "Products", "format": "number", "rows": _group("products", "category", limit=8)})
-
-    maps = []
-    for dataset in geo_datasets(schema):
-        payload = geo_explore(dataset["collection"], dataset["place_field"], schema=schema)
-        if payload:
-            maps.append({"id": dataset["collection"], "title": f"{_pretty(dataset['collection'])} by "
-                         f"{dataset['place_field']}", **payload})
-
-    panels = [p for p in panels if p["rows"]]
-    headlines = []
-    for panel in panels:
-        insight = _headline(panel)
-        if insight:
-            headlines.append({**insight, "source": panel["title"]})
-    for geo in maps:
-        for insight in geo.get("insights", [])[:1]:
-            headlines.append({"kind": "geo", "title": insight["title"], "value": "",
-                              "detail": insight["detail"], "source": geo["title"]})
-
-    return {"kpis": (kpis + counts)[:8], "panels": panels, "maps": maps, "headlines": headlines[:8]}
-
-
 # ---------------------------------------------------------------- geo explorer
 
 def geo_datasets(schema=None):
@@ -288,6 +209,8 @@ def geo_datasets(schema=None):
     for collection, fields in sorted(schema.items()):
         place_field = None
         for field, info in fields.items():
+            if is_pii_field(field):  # an address column is a place too, but personal data
+                continue
             samples = info.get("sample_values") or []
             if any(lookup(s) for s in samples if isinstance(s, str)):
                 place_field = field
@@ -296,16 +219,21 @@ def geo_datasets(schema=None):
         if not place_field:
             continue
         numeric = [f for f, info in fields.items()
-                   if info.get("type") in {"int", "float", "Int64", "Decimal128"} and not _SKIP_METRIC.search(f)]
+                   if info.get("type") in {"int", "float", "Int64", "Decimal128"} and not _SKIP_METRIC.search(f)
+                   and not is_pii_field(f)]
         datasets.append({"collection": collection, "place_field": place_field, "numeric_fields": numeric})
     return datasets
 
 
 def geo_explore(collection, place_field, value_field=None, op="count", schema=None):
     schema = schema or get_schema()
-    if collection not in schema or place_field not in schema[collection]:
+    if collection not in schema or place_field not in schema[collection] or not _FIELD.match(str(place_field)):
         raise ValueError("Unknown collection or field.")
-    if value_field and (value_field not in schema[collection] or not _FIELD.match(value_field)):
+    # Grouping by a personal-data column would list its values on the map.
+    if is_pii_field(place_field):
+        raise ValueError("That field holds personal data and cannot be mapped.")
+    if value_field and (value_field not in schema[collection] or not _FIELD.match(value_field)
+                        or is_pii_field(value_field)):
         raise ValueError("Unknown value field.")
     if op not in {"count", "sum", "avg"}:
         raise ValueError("op must be count, sum or avg.")

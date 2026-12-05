@@ -39,8 +39,10 @@ def _file(name="Regional Sales.csv", content=CSV, kind="text/csv"):
 
 def test_analysts_can_open_the_workspace_pages(logged_in, app_client):
     assert logged_in.get("/api/catalog").status_code == 200
+    # Every feature is open to everyone; each person sees only data they may read.
     assert logged_in.get("/api/admin/agents").status_code == 200
     assert logged_in.get("/api/admin/integrations").status_code == 200
+    assert logged_in.get("/api/projects").status_code == 200
     # Anyone may preview their own file; built-in datasets stay protected.
     assert logged_in.post("/api/catalog/preview", files=_file()).status_code == 200
     assert logged_in.patch("/api/catalog/span_companies", json={"label": "x"}).status_code == 404
@@ -80,7 +82,12 @@ def test_upload_makes_a_queryable_dataset(admin_client):
 
     # Same name again needs an explicit mode.
     assert admin_client.post("/api/catalog/upload", files=_file()).status_code == 409
-    appended = admin_client.post("/api/catalog/upload", files=_file(), data={"mode": "append"}).json()
+    # Appending the very same file again would double-count every row: refused
+    # unless the user explicitly asks for it.
+    again = admin_client.post("/api/catalog/upload", files=_file(), data={"mode": "append"})
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "duplicate_import"
+    appended = admin_client.post("/api/catalog/upload", files=_file(),
+                                 data={"mode": "append", "allow_duplicate": "true"}).json()
     assert appended["rows_total"] == 6
     replaced = admin_client.post("/api/catalog/upload", files=_file(), data={"mode": "replace"}).json()
     assert replaced["rows_total"] == 3

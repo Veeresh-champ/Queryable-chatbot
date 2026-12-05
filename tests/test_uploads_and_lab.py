@@ -68,11 +68,11 @@ def test_bad_json_is_a_clear_error(admin_client):
 
 def test_use_without_saving_expires_and_keep_saves(admin_client):
     up = admin_client.post("/api/catalog/upload", files=_file("temp.json", json.dumps(ROWS).encode()),
-                           data={"name": "t_temp", "temporary": "true"})
+                           data={"name": "t_temp", "temporary": "true", "visibility": "everyone"})
     assert up.status_code == 201 and up.json()["temporary"] is True
     meta = {c["name"]: c for c in admin_client.get("/api/catalog").json()["collections"]}["t_temp"]["dataset"]
     assert meta["temporary"] is True and meta["expires_at"]
-    # Queryable straight away.
+    # Queryable straight away (shared explicitly: uploads are private by default).
     assert "t_temp" in projects.allowed_collections({"username": "x", "role": "analyst"})
 
     # Keep makes it permanent.
@@ -81,7 +81,7 @@ def test_use_without_saving_expires_and_keep_saves(admin_client):
 
     # A temporary one that has expired is removed with its rows.
     admin_client.post("/api/catalog/upload", files=_file("temp2.json", json.dumps(ROWS).encode()),
-                      data={"name": "t_temp2", "temporary": "true"})
+                      data={"name": "t_temp2", "temporary": "true", "allow_duplicate": "true"})
     assert data_catalog.purge_expired(datetime.now(timezone.utc) + timedelta(hours=25)) == ["t_temp2"]
     assert "t_temp2" not in db.list_collection_names()
     assert data_catalog.datasets.find_one({"name": "t_temp2"}) is None
